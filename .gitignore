@@ -1,0 +1,17 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+.env.local
+
+# Internal data sheets (do not publish)
+*.xlsx
+*.xls
+
+# Vercel
+.vercel
+
