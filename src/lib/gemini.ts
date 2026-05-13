@@ -161,10 +161,162 @@ function withTimeout<T>(promise: Promise<T>, label: string, timeoutMs: number): 
   ]);
 }
 
+function hasRealTransparency(data: Uint8ClampedArray, width: number, height: number): boolean {
+  const checks = [
+    [0, 0],
+    [width - 1, 0],
+    [0, height - 1],
+    [width - 1, height - 1],
+    [Math.floor(width / 2), 0],
+    [Math.floor(width / 2), height - 1],
+    [0, Math.floor(height / 2)],
+    [width - 1, Math.floor(height / 2)],
+  ];
+
+  return checks.some(([x, y]) => data[(y * width + x) * 4 + 3] < 245);
+}
+
+function colorWithinTolerance(
+  r: number,
+  g: number,
+  b: number,
+  palette: Array<[number, number, number]>,
+  tolerance: number,
+): boolean {
+  for (const [pr, pg, pb] of palette) {
+    if (Math.abs(r - pr) <= tolerance && Math.abs(g - pg) <= tolerance && Math.abs(b - pb) <= tolerance) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function buildEdgePalette(data: Uint8ClampedArray, width: number, height: number): Array<[number, number, number]> {
+  const samples: Array<[number, number, number]> = [];
+  const step = Math.max(2, Math.floor(Math.min(width, height) / 60));
+
+  const push = (x: number, y: number) => {
+    const i = (y * width + x) * 4;
+    samples.push([data[i], data[i + 1], data[i + 2]]);
+  };
+
+  for (let x = 0; x < width; x += step) {
+    push(x, 0);
+    push(x, height - 1);
+  }
+  for (let y = 0; y < height; y += step) {
+    push(0, y);
+    push(width - 1, y);
+  }
+
+  const palette: Array<[number, number, number]> = [];
+  for (const sample of samples) {
+    if (!colorWithinTolerance(sample[0], sample[1], sample[2], palette, 12)) {
+      palette.push(sample);
+    }
+  }
+  return palette;
+}
+
+function dropSyntheticBackground(canvas: HTMLCanvasElement): void {
+  const context = canvas.getContext('2d');
+  if (!context) {
+    return;
+  }
+
+  const width = canvas.width;
+  const height = canvas.height;
+  const imageData = context.getImageData(0, 0, width, height);
+  const data = imageData.data;
+
+  if (hasRealTransparency(data, width, height)) {
+    return;
+  }
+
+  const palette = buildEdgePalette(data, width, height);
+  if (!palette.length) {
+    return;
+  }
+
+  const tolerance = 40;
+  const total = width * height;
+  const visited = new Uint8Array(total);
+  const stack: number[] = [];
+
+  for (let x = 0; x < width; x += 1) {
+    stack.push(x);
+    stack.push((height - 1) * width + x);
+  }
+  for (let y = 0; y < height; y += 1) {
+    stack.push(y * width);
+    stack.push(y * width + (width - 1));
+  }
+
+  while (stack.length) {
+    const idx = stack.pop()!;
+    if (idx < 0 || idx >= total || visited[idx]) {
+      continue;
+    }
+    visited[idx] = 1;
+
+    const pi = idx * 4;
+    if (!colorWithinTolerance(data[pi], data[pi + 1], data[pi + 2], palette, tolerance)) {
+      continue;
+    }
+
+    data[pi + 3] = 0;
+
+    const x = idx % width;
+    const y = (idx - x) / width;
+    if (x > 0) stack.push(idx - 1);
+    if (x < width - 1) stack.push(idx + 1);
+    if (y > 0) stack.push(idx - width);
+    if (y < height - 1) stack.push(idx + width);
+  }
+
+  // Soften alpha on pixels adjacent to transparent ones for cleaner edges.
+  const alphaCopy = new Uint8ClampedArray(total);
+  for (let i = 0; i < total; i += 1) {
+    alphaCopy[i] = data[i * 4 + 3];
+  }
+  for (let y = 1; y < height - 1; y += 1) {
+    for (let x = 1; x < width - 1; x += 1) {
+      const idx = y * width + x;
+      if (alphaCopy[idx] === 0) {
+        continue;
+      }
+      let transparentNeighbors = 0;
+      if (alphaCopy[idx - 1] === 0) transparentNeighbors += 1;
+      if (alphaCopy[idx + 1] === 0) transparentNeighbors += 1;
+      if (alphaCopy[idx - width] === 0) transparentNeighbors += 1;
+      if (alphaCopy[idx + width] === 0) transparentNeighbors += 1;
+      if (transparentNeighbors >= 2) {
+        data[idx * 4 + 3] = Math.min(alphaCopy[idx], 180);
+      } else if (transparentNeighbors === 1) {
+        data[idx * 4 + 3] = Math.min(alphaCopy[idx], 220);
+      }
+    }
+  }
+
+  context.putImageData(imageData, 0, 0);
+}
+
 function normalizeImageToPng500(dataUrl: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const image = new Image();
     image.onload = () => {
+      const sourceCanvas = document.createElement('canvas');
+      sourceCanvas.width = image.width;
+      sourceCanvas.height = image.height;
+      const sourceContext = sourceCanvas.getContext('2d');
+      if (!sourceContext) {
+        reject(new Error('Could not prepare the source canvas.'));
+        return;
+      }
+
+      sourceContext.drawImage(image, 0, 0);
+      dropSyntheticBackground(sourceCanvas);
+
       const canvas = document.createElement('canvas');
       canvas.width = 500;
       canvas.height = 500;
@@ -183,7 +335,8 @@ function normalizeImageToPng500(dataUrl: string): Promise<string> {
       const x = (500 - width) / 2;
       const y = (500 - height) / 2;
 
-      context.drawImage(image, x, y, width, height);
+      context.imageSmoothingQuality = 'high';
+      context.drawImage(sourceCanvas, x, y, width, height);
       resolve(canvas.toDataURL('image/png'));
     };
     image.onerror = () => reject(new Error('Could not load generated image for PNG normalization.'));
