@@ -15,3 +15,6 @@ coverage/
 # Vercel
 .vercel
 
+# Sibling project living under this folder
+cg-matrix/
+
