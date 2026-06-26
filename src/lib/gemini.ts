@@ -1,4 +1,7 @@
 import { GoogleGenAI, Schema, Type } from '@google/genai';
+import { compressPngUnderLimit, MAX_PNG_BYTES } from './imageCompress';
+
+const EXPORT_SIZE = 400;
 
 const apiKey = process.env.GEMINI_API_KEY;
 
@@ -301,7 +304,7 @@ function dropSyntheticBackground(canvas: HTMLCanvasElement): void {
   context.putImageData(imageData, 0, 0);
 }
 
-function normalizeImageToPng500(dataUrl: string): Promise<string> {
+function normalizeImageToPng(dataUrl: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const image = new Image();
     image.onload = () => {
@@ -318,26 +321,26 @@ function normalizeImageToPng500(dataUrl: string): Promise<string> {
       dropSyntheticBackground(sourceCanvas);
 
       const canvas = document.createElement('canvas');
-      canvas.width = 500;
-      canvas.height = 500;
+      canvas.width = EXPORT_SIZE;
+      canvas.height = EXPORT_SIZE;
 
       const context = canvas.getContext('2d');
       if (!context) {
-        reject(new Error('Could not prepare the 500x500 PNG canvas.'));
+        reject(new Error(`Could not prepare the ${EXPORT_SIZE}x${EXPORT_SIZE} PNG canvas.`));
         return;
       }
 
-      context.clearRect(0, 0, 500, 500);
+      context.clearRect(0, 0, EXPORT_SIZE, EXPORT_SIZE);
 
-      const scale = Math.min(500 / image.width, 500 / image.height) * 0.92;
+      const scale = Math.min(EXPORT_SIZE / image.width, EXPORT_SIZE / image.height) * 0.92;
       const width = image.width * scale;
       const height = image.height * scale;
-      const x = (500 - width) / 2;
-      const y = (500 - height) / 2;
+      const x = (EXPORT_SIZE - width) / 2;
+      const y = (EXPORT_SIZE - height) / 2;
 
       context.imageSmoothingQuality = 'high';
       context.drawImage(sourceCanvas, x, y, width, height);
-      resolve(canvas.toDataURL('image/png'));
+      resolve(compressPngUnderLimit(canvas, MAX_PNG_BYTES));
     };
     image.onerror = () => reject(new Error('Could not load generated image for PNG normalization.'));
     image.src = dataUrl;
@@ -459,7 +462,7 @@ export async function generateMonsterConcept(
 }
 
 export async function generateMonsterImage(promptContent: string): Promise<string> {
-  const finalPrompt = `${STYLE_GUIDE} Final output requirement: transparent-background PNG asset, exactly one centered monster, suitable for a 500x500 pixel export. Monster design brief: ${promptContent}`;
+  const finalPrompt = `${STYLE_GUIDE} Final output requirement: transparent-background PNG asset, exactly one centered monster, suitable for a 400x400 pixel export. Monster design brief: ${promptContent}`;
   let lastError: unknown;
 
   for (const model of IMAGE_MODELS) {
@@ -486,7 +489,7 @@ export async function generateMonsterImage(promptContent: string): Promise<strin
       for (const part of parts) {
         if (part.inlineData?.data) {
           const mimeType = part.inlineData.mimeType || 'image/png';
-          return normalizeImageToPng500(`data:${mimeType};base64,${part.inlineData.data}`);
+          return normalizeImageToPng(`data:${mimeType};base64,${part.inlineData.data}`);
         }
       }
 

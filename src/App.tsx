@@ -8,6 +8,7 @@ import {
   Image as ImageIcon,
   Languages,
   Loader2,
+  Minimize2,
   RefreshCw,
   Sparkles,
   Upload,
@@ -22,6 +23,8 @@ import {
 } from './lib/gemini';
 import { extractLearningObjectives, LearningObjectiveRow, learningObjectivesFromText } from './lib/sheetImport';
 import { buildAndDownloadBundle } from './lib/downloadBundle';
+import { CompressedImage, compressPngFile, MAX_PNG_BYTES } from './lib/imageCompress';
+import JSZip from 'jszip';
 
 const LANGUAGE_OPTIONS: LanguageOption[] = [
   { code: 'hi', name: 'Hindi' },
@@ -81,6 +84,13 @@ function normalizeDescriptionKey(value: string): string {
   return value.trim().toLowerCase().replace(/\s+/g, ' ').replace(/[.,;:!?]+$/g, '');
 }
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  return `${(bytes / 1024).toFixed(1)} KB`;
+}
+
 export default function App() {
   const generationLockRef = useRef(false);
   const downloadLockRef = useRef(false);
@@ -99,6 +109,9 @@ export default function App() {
   const [retryingIds, setRetryingIds] = useState<Set<string>>(new Set());
   const [statusText, setStatusText] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [compressedImages, setCompressedImages] = useState<CompressedImage[]>([]);
+  const [isCompressing, setIsCompressing] = useState(false);
+  const [compressError, setCompressError] = useState<string | null>(null);
 
   const manualObjectives = useMemo(() => learningObjectivesFromText(description), [description]);
   const sourceObjectives = objectives.length ? objectives : manualObjectives;
@@ -183,6 +196,75 @@ export default function App() {
     } finally {
       event.target.value = '';
     }
+  };
+
+  const handleCompressUpload = async (event: ChangeEvent<HTMLInputElement>) => {
+    const files: File[] = event.target.files ? Array.from(event.target.files) : [];
+    event.target.value = '';
+    if (!files.length) {
+      return;
+    }
+
+    setCompressError(null);
+    setIsCompressing(true);
+    setStatusText(`Compressing ${files.length} image${files.length === 1 ? '' : 's'}...`);
+
+    const results: CompressedImage[] = [];
+    const failures: string[] = [];
+
+    for (const file of files) {
+      try {
+        results.push(await compressPngFile(file));
+      } catch (compressionError) {
+        failures.push(`${file.name}: ${getErrorMessage(compressionError)}`);
+      }
+    }
+
+    setCompressedImages((current) => [...results, ...current]);
+    if (failures.length) {
+      setCompressError(failures.join(' • '));
+    }
+    setIsCompressing(false);
+    setStatusText('');
+  };
+
+  const downloadCompressedImage = (image: CompressedImage) => {
+    const link = document.createElement('a');
+    link.href = image.dataUrl;
+    link.download = image.name.toLowerCase().endsWith('.png') ? image.name : `${image.name}.png`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const downloadCompressedZip = async () => {
+    if (!compressedImages.length) {
+      return;
+    }
+
+    const zip = new JSZip();
+    const usedNames = new Set<string>();
+    for (const image of compressedImages) {
+      let name = image.name.toLowerCase().endsWith('.png') ? image.name : `${image.name}.png`;
+      let counter = 2;
+      while (usedNames.has(name)) {
+        name = name.replace(/\.png$/i, `-${counter}.png`);
+        counter += 1;
+      }
+      usedNames.add(name);
+      const base64 = image.dataUrl.split(',')[1] ?? '';
+      zip.file(name, base64, { base64: true });
+    }
+
+    const blob = await zip.generateAsync({ type: 'blob' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'compressed-images.zip';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handleLanguageToggle = (code: string) => {
@@ -594,6 +676,102 @@ export default function App() {
               <p className="mt-3 font-sans text-[11px] leading-relaxed text-white/45">
                 Selected scripts are auto-applied after every monster is rendered, then included in the Excel sheet.
               </p>
+            </div>
+
+            <div className="rounded-md border border-white/10 bg-white/[0.03] p-4">
+              <div className="mb-3 flex items-center gap-2 font-sans text-[10px] uppercase tracking-[0.28em] text-white/40">
+                <Minimize2 className="h-4 w-4" />
+                Compress PNGs
+              </div>
+              <label className="block">
+                <input
+                  className="hidden"
+                  type="file"
+                  accept="image/png,.png"
+                  multiple
+                  onChange={handleCompressUpload}
+                  disabled={isCompressing}
+                />
+                <span className="flex cursor-pointer items-center justify-between gap-4 rounded-md border border-dashed border-white/20 bg-white/[0.03] p-4 font-sans text-sm text-white/70 transition hover:border-[#F2C94C] hover:text-[#F2C94C]">
+                  <span className="flex min-w-0 items-center gap-3">
+                    {isCompressing ? (
+                      <Loader2 className="h-5 w-5 shrink-0 animate-spin" />
+                    ) : (
+                      <Upload className="h-5 w-5 shrink-0" />
+                    )}
+                    <span className="truncate">
+                      {isCompressing ? 'Compressing...' : 'Upload PNGs to shrink under 80 KB'}
+                    </span>
+                  </span>
+                </span>
+              </label>
+              <p className="mt-3 font-sans text-[11px] leading-relaxed text-white/45">
+                Re-upload already-downloaded monster PNGs. Each one is brought under {Math.round(MAX_PNG_BYTES / 1024)} KB
+                with its pixel dimensions left unchanged.
+              </p>
+
+              {compressError && (
+                <p className="mt-3 break-words rounded border border-red-500/20 bg-red-500/10 p-3 font-sans text-[11px] text-red-300">
+                  {compressError}
+                </p>
+              )}
+
+              {compressedImages.length > 0 && (
+                <div className="mt-4 space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="font-sans text-[11px] text-white/45">
+                      {compressedImages.length} compressed
+                    </span>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => void downloadCompressedZip()}
+                        className="inline-flex items-center gap-2 font-sans text-[11px] uppercase tracking-[0.16em] text-[#F2C94C] transition hover:underline"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Download all (.zip)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCompressedImages([])}
+                        className="font-sans text-[11px] uppercase tracking-[0.16em] text-white/40 transition hover:text-white/70"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+                  <ul className="space-y-2">
+                    {compressedImages.map((image, index) => {
+                      const under = image.compressedBytes <= MAX_PNG_BYTES;
+                      return (
+                        <li
+                          key={`${image.name}-${index}`}
+                          className="flex items-center justify-between gap-3 rounded border border-white/10 bg-black/20 px-3 py-2"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-sans text-xs text-white/80">{image.name}</p>
+                            <p className="font-sans text-[11px] text-white/45">
+                              {formatBytes(image.originalBytes)} → {' '}
+                              <span className={under ? 'text-[#F2C94C]' : 'text-red-300'}>
+                                {formatBytes(image.compressedBytes)}
+                              </span>{' '}
+                              · {image.width}×{image.height}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => downloadCompressedImage(image)}
+                            className="inline-flex shrink-0 items-center gap-1.5 rounded border border-white/20 px-2.5 py-1.5 font-sans text-[11px] uppercase tracking-[0.14em] text-white/70 transition hover:border-[#F2C94C] hover:text-[#F2C94C]"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            Get
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
             </div>
 
             {downloadInfo && (
