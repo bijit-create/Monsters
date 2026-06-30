@@ -1,4 +1,7 @@
+import * as UPNG from 'upng-js';
+
 export const MAX_PNG_BYTES = 80 * 1024;
+const PNG_COLOR_COUNTS = [0, 256, 224, 192, 160, 128, 96, 80, 64, 48, 32];
 
 export function pngDataUrlByteLength(dataUrl: string): number {
   const base64 = dataUrl.split(',')[1] ?? '';
@@ -9,24 +12,31 @@ export function pngDataUrlByteLength(dataUrl: string): number {
   return Math.floor((base64.length * 3) / 4) - padding;
 }
 
-function posterizeImageData(source: ImageData, levels: number): ImageData {
-  const out = new ImageData(source.width, source.height);
-  const src = source.data;
-  const dst = out.data;
-  const step = 255 / (levels - 1);
-  for (let i = 0; i < src.length; i += 4) {
-    dst[i] = Math.round(Math.round(src[i] / step) * step);
-    dst[i + 1] = Math.round(Math.round(src[i + 1] / step) * step);
-    dst[i + 2] = Math.round(Math.round(src[i + 2] / step) * step);
-    dst[i + 3] = src[i + 3];
+function arrayBufferToPngDataUrl(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunkSize = 0x8000;
+
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
   }
-  return out;
+
+  return `data:image/png;base64,${btoa(binary)}`;
 }
 
-// Canvas only emits lossless full-color PNGs, so to shrink one without changing
-// its dimensions or leaving the PNG format we reduce color variety (posterize)
-// just enough for DEFLATE to bring it under the limit. Alpha is preserved so the
-// transparent cutout stays intact.
+function encodePng(imageData: ImageData, colors: number): { dataUrl: string; bytes: number } {
+  const rgba = new Uint8Array(imageData.data);
+  const buffer = UPNG.encode([rgba.buffer], imageData.width, imageData.height, colors);
+
+  return {
+    dataUrl: arrayBufferToPngDataUrl(buffer),
+    bytes: buffer.byteLength,
+  };
+}
+
+// Canvas emits large full-color PNGs. UPNG can first try a lossless re-encode,
+// then use palette quantization, which keeps smooth artwork much cleaner than
+// blunt RGB posterization while preserving alpha and pixel dimensions.
 export function compressPngUnderLimit(canvas: HTMLCanvasElement, maxBytes: number = MAX_PNG_BYTES): string {
   const baseUrl = canvas.toDataURL('image/png');
   if (pngDataUrlByteLength(baseUrl) <= maxBytes) {
@@ -39,28 +49,23 @@ export function compressPngUnderLimit(canvas: HTMLCanvasElement, maxBytes: numbe
   }
 
   const original = context.getImageData(0, 0, canvas.width, canvas.height);
-  const levelSteps = [64, 48, 32, 24, 16, 12, 10, 8, 6, 5, 4];
   let smallestUrl = baseUrl;
   let smallestBytes = pngDataUrlByteLength(baseUrl);
 
-  for (const levels of levelSteps) {
-    context.putImageData(posterizeImageData(original, levels), 0, 0);
-    const candidateUrl = canvas.toDataURL('image/png');
-    const candidateBytes = pngDataUrlByteLength(candidateUrl);
+  for (const colors of PNG_COLOR_COUNTS) {
+    const candidate = encodePng(original, colors);
 
-    if (candidateBytes < smallestBytes) {
-      smallestBytes = candidateBytes;
-      smallestUrl = candidateUrl;
+    if (candidate.bytes < smallestBytes) {
+      smallestBytes = candidate.bytes;
+      smallestUrl = candidate.dataUrl;
     }
 
-    if (candidateBytes <= maxBytes) {
-      context.putImageData(original, 0, 0);
-      return candidateUrl;
+    if (candidate.bytes <= maxBytes) {
+      return candidate.dataUrl;
     }
   }
 
-  // Could not reach the target; hand back the smallest version we produced.
-  context.putImageData(original, 0, 0);
+  // Could not reach the target without going below the useful palette range.
   return smallestUrl;
 }
 

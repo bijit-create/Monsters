@@ -1,7 +1,5 @@
 import { GoogleGenAI, Schema, Type } from '@google/genai';
-import { compressPngUnderLimit, MAX_PNG_BYTES } from './imageCompress';
-
-const EXPORT_SIZE = 400;
+const EXPORT_SIZE = 500;
 
 const apiKey = process.env.GEMINI_API_KEY;
 
@@ -332,7 +330,7 @@ function normalizeImageToPng(dataUrl: string): Promise<string> {
 
       context.clearRect(0, 0, EXPORT_SIZE, EXPORT_SIZE);
 
-      const scale = Math.min(EXPORT_SIZE / image.width, EXPORT_SIZE / image.height) * 0.92;
+      const scale = Math.min(EXPORT_SIZE / image.width, EXPORT_SIZE / image.height);
       const width = image.width * scale;
       const height = image.height * scale;
       const x = (EXPORT_SIZE - width) / 2;
@@ -340,7 +338,7 @@ function normalizeImageToPng(dataUrl: string): Promise<string> {
 
       context.imageSmoothingQuality = 'high';
       context.drawImage(sourceCanvas, x, y, width, height);
-      resolve(compressPngUnderLimit(canvas, MAX_PNG_BYTES));
+      resolve(canvas.toDataURL('image/png'));
     };
     image.onerror = () => reject(new Error('Could not load generated image for PNG normalization.'));
     image.src = dataUrl;
@@ -462,7 +460,7 @@ export async function generateMonsterConcept(
 }
 
 export async function generateMonsterImage(promptContent: string): Promise<string> {
-  const finalPrompt = `${STYLE_GUIDE} Final output requirement: transparent-background PNG asset, exactly one centered monster, suitable for a 400x400 pixel export. Monster design brief: ${promptContent}`;
+  const finalPrompt = `${STYLE_GUIDE} Final output requirement: transparent-background PNG asset, exactly one centered monster, suitable for a ${EXPORT_SIZE}x${EXPORT_SIZE} pixel export. Monster design brief: ${promptContent}`;
   let lastError: unknown;
 
   for (const model of IMAGE_MODELS) {
