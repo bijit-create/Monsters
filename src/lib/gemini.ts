@@ -1,5 +1,14 @@
 import { GoogleGenAI, Schema, Type } from '@google/genai';
 const EXPORT_SIZE = 500;
+const EXPORT_CONTENT_RATIO = 0.94;
+const SOURCE_CROP_PADDING_RATIO = 0.04;
+
+interface ImageBounds {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
 
 const apiKey = process.env.GEMINI_API_KEY;
 
@@ -302,6 +311,61 @@ function dropSyntheticBackground(canvas: HTMLCanvasElement): void {
   context.putImageData(imageData, 0, 0);
 }
 
+function findVisibleBounds(canvas: HTMLCanvasElement): ImageBounds | null {
+  const context = canvas.getContext('2d');
+  if (!context) {
+    return null;
+  }
+
+  const { width, height } = canvas;
+  const data = context.getImageData(0, 0, width, height).data;
+  const alphaThreshold = 16;
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const alpha = data[(y * width + x) * 4 + 3];
+      if (alpha <= alphaThreshold) {
+        continue;
+      }
+
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
+    }
+  }
+
+  if (maxX < minX || maxY < minY) {
+    return null;
+  }
+
+  return {
+    left: minX,
+    top: minY,
+    width: maxX - minX + 1,
+    height: maxY - minY + 1,
+  };
+}
+
+function padBounds(bounds: ImageBounds, sourceWidth: number, sourceHeight: number): ImageBounds {
+  const padding = Math.ceil(Math.max(bounds.width, bounds.height) * SOURCE_CROP_PADDING_RATIO);
+  const left = Math.max(0, bounds.left - padding);
+  const top = Math.max(0, bounds.top - padding);
+  const right = Math.min(sourceWidth, bounds.left + bounds.width + padding);
+  const bottom = Math.min(sourceHeight, bounds.top + bounds.height + padding);
+
+  return {
+    left,
+    top,
+    width: right - left,
+    height: bottom - top,
+  };
+}
+
 function normalizeImageToPng(dataUrl: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const image = new Image();
@@ -330,14 +394,18 @@ function normalizeImageToPng(dataUrl: string): Promise<string> {
 
       context.clearRect(0, 0, EXPORT_SIZE, EXPORT_SIZE);
 
-      const scale = Math.min(EXPORT_SIZE / image.width, EXPORT_SIZE / image.height);
-      const width = image.width * scale;
-      const height = image.height * scale;
+      const visibleBounds =
+        findVisibleBounds(sourceCanvas) || { left: 0, top: 0, width: sourceCanvas.width, height: sourceCanvas.height };
+      const crop = padBounds(visibleBounds, sourceCanvas.width, sourceCanvas.height);
+      const contentSize = EXPORT_SIZE * EXPORT_CONTENT_RATIO;
+      const scale = Math.min(contentSize / crop.width, contentSize / crop.height);
+      const width = crop.width * scale;
+      const height = crop.height * scale;
       const x = (EXPORT_SIZE - width) / 2;
       const y = (EXPORT_SIZE - height) / 2;
 
       context.imageSmoothingQuality = 'high';
-      context.drawImage(sourceCanvas, x, y, width, height);
+      context.drawImage(sourceCanvas, crop.left, crop.top, crop.width, crop.height, x, y, width, height);
       resolve(canvas.toDataURL('image/png'));
     };
     image.onerror = () => reject(new Error('Could not load generated image for PNG normalization.'));
@@ -460,7 +528,7 @@ export async function generateMonsterConcept(
 }
 
 export async function generateMonsterImage(promptContent: string): Promise<string> {
-  const finalPrompt = `${STYLE_GUIDE} Final output requirement: transparent-background PNG asset, exactly one centered monster, suitable for a ${EXPORT_SIZE}x${EXPORT_SIZE} pixel export. Monster design brief: ${promptContent}`;
+  const finalPrompt = `${STYLE_GUIDE} Final output requirement: transparent-background PNG asset, exactly one centered monster with minimal transparent padding, suitable for a ${EXPORT_SIZE}x${EXPORT_SIZE} pixel export. Monster design brief: ${promptContent}`;
   let lastError: unknown;
 
   for (const model of IMAGE_MODELS) {
