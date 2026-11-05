@@ -1,4 +1,13 @@
-import { GoogleGenAI, Schema, Type } from '@google/genai';
+import type { Schema, Type as GenaiType } from '@google/genai';
+import { ai } from './geminiClient';
+
+// Mirror of the @google/genai `Type` enum values (they are plain strings) so the
+// SDK itself is never bundled into the browser. Type-only import above is erased.
+const Type = {
+  OBJECT: 'OBJECT' as GenaiType.OBJECT,
+  STRING: 'STRING' as GenaiType.STRING,
+  ARRAY: 'ARRAY' as GenaiType.ARRAY,
+};
 const EXPORT_SIZE = 500;
 const EXPORT_CONTENT_RATIO = 0.94;
 const SOURCE_CROP_PADDING_RATIO = 0.04;
@@ -9,14 +18,6 @@ interface ImageBounds {
   width: number;
   height: number;
 }
-
-const apiKey = process.env.GEMINI_API_KEY;
-
-if (!apiKey) {
-  console.warn('GEMINI_API_KEY is missing. AI features will fail.');
-}
-
-const ai = new GoogleGenAI({ apiKey: apiKey || '' });
 
 export interface TranslationRecord {
   languageCode: string;

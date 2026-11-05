@@ -6,10 +6,15 @@
   "installCommand": "npm install",
   "rewrites": [
     {
-      "source": "/(.*)",
+      "source": "/((?!api/).*)",
       "destination": "/index.html"
     }
   ],
+  "functions": {
+    "api/gemini.ts": {
+      "maxDuration": 60
+    }
+  },
   "experimentalServices": {
     "monsters": {
       "type": "web",
